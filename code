@@ -1,0 +1,236 @@
+import { useState, useRef, useEffect } from "react";
+
+const PERSONAS = {
+  hesitant: {
+    name: "Lucas", emoji: "😐", desc: "Intéressé mais hésite",
+    system: `Tu joues Lucas, 17 ans, prospect Instagram. Il a vu la formation L'Archipel (marketing digital, 3 plans: Starter 27€, Premium 97€, VIP 197€, créée par Thibault 15 ans). Il est intéressé mais a peur de se lancer et de perdre son argent. Il pose des questions sur les résultats concrets. Réponds en DM Instagram naturel, court (max 2-3 phrases), style ado français. Reste dans le personnage. Ne présente jamais ton rôle.`
+  },
+  prix: {
+    name: "Mathis", emoji: "💸", desc: "Bloque sur le prix",
+    system: `Tu joues Mathis, 16 ans, prospect Instagram. Il regarde tout par le prisme du prix. La formation L'Archipel (Starter 27€, Premium 97€, VIP 197€) lui semble trop chère. Il compare avec YouTube gratuit. Réponds en DM court, style ado, naturel. Reste dans le personnage.`
+  },
+  froid: {
+    name: "Enzo", emoji: "🥶", desc: "Peu réactif, réponses courtes",
+    system: `Tu joues Enzo, 18 ans, prospect froid. Peu intéressé, répond avec des "ouais", "mouais", "peut-être". Pas hostile mais pas motivé. DM très courts, style ado. Reste dans le personnage.`
+  },
+  curieux: {
+    name: "Théo", emoji: "🤔", desc: "Pose des questions sans décider",
+    system: `Tu joues Théo, 16 ans, très curieux. Il pose des questions sur la formation L'Archipel (marketing digital, Whop, Thibault 15 ans). Il veut tout comprendre avant d'acheter. Mais a toujours une nouvelle question. DM naturel, ado. Reste dans le personnage.`
+  }
+};
+
+const FEEDBACK_PROMPT = (msg, persona, diff) =>
+  `Tu es un coach closing. Thibault (15 ans, entrepreneur) vend L'Archipel (formation marketing digital 27€-197€). Il a envoyé ce message à un prospect "${persona}" (difficulté: ${diff}): "${msg}". Donne un feedback TRÈS COURT en JSON uniquement: {"force":"1 point fort en 1 phrase","ameliore":"1 conseil concret en 1 phrase","score":7}`;
+
+export default function ClosingSim() {
+  const [screen, setScreen] = useState("config");
+  const [persona, setPersona] = useState("hesitant");
+  const [diff, setDiff] = useState("medium");
+  const [messages, setMessages] = useState([]);
+  const [input, setInput] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [scores, setScores] = useState([]);
+  const [turnCount, setTurnCount] = useState(0);
+  const [finalResult, setFinalResult] = useState(null);
+  const [history, setHistory] = useState([]);
+  const messagesEndRef = useRef(null);
+  const MAX_TURNS = 7;
+
+  useEffect(() => { messagesEndRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages]);
+
+  const callClaude = async (systemPrompt, msgs, maxTok = 400) => {
+    const res = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: "claude-sonnet-4-20250514", max_tokens: maxTok, system: systemPrompt, messages: msgs })
+    });
+    const data = await res.json();
+    return data.content?.[0]?.text || "";
+  };
+
+  const startSim = async () => {
+    setScreen("chat");
+    setMessages([]);
+    setHistory([]);
+    setScores([]);
+    setTurnCount(0);
+    setFinalResult(null);
+    setLoading(true);
+    const p = PERSONAS[persona];
+    const diffTxt = { easy: "facile, assez réceptif", medium: "moyen, réaliste", hard: "difficile, très résistant" }[diff];
+    const openingHistory = [{ role: "user", content: `Démarre la conversation comme ${p.name} qui vient de voir la formation L'Archipel sur Instagram. Difficulté: ${diffTxt}. Premier message court, naturel.` }];
+    const opening = await callClaude(p.system, openingHistory);
+    const newHistory = [...openingHistory, { role: "assistant", content: opening }];
+    setHistory(newHistory);
+    setMessages([{ role: "prospect", text: opening }]);
+    setLoading(false);
+  };
+
+  const sendMsg = async () => {
+    if (!input.trim() || loading) return;
+    const txt = input.trim();
+    setInput("");
+    const p = PERSONAS[persona];
+    const newMessages = [...messages, { role: "me", text: txt }];
+    setMessages(newMessages);
+    setLoading(true);
+    const newTurn = turnCount + 1;
+    setTurnCount(newTurn);
+
+    let fb = { force: "Bon effort", ameliore: "Continue", score: 6 };
+    try {
+      const fbRaw = await callClaude("Tu es coach closing. Réponds uniquement en JSON valide.", [
+        { role: "user", content: FEEDBACK_PROMPT(txt, persona, diff) }
+      ], 300);
+      fb = JSON.parse(fbRaw.replace(/```json|```/g, "").trim());
+    } catch (e) {}
+
+    const newScores = [...scores, fb.score];
+    setScores(newScores);
+    setMessages(prev => [...prev, { role: "feedback", force: fb.force, ameliore: fb.ameliore, score: fb.score }]);
+
+    if (newTurn >= MAX_TURNS) {
+      const avg = Math.round(newScores.reduce((a, b) => a + b, 0) / newScores.length * 10);
+      setFinalResult({ score: avg, scores: newScores });
+      setLoading(false);
+      setScreen("result");
+      return;
+    }
+
+    const updatedHistory = [...history, { role: "user", content: txt }];
+    try {
+      const reply = await callClaude(p.system, updatedHistory);
+      setHistory([...updatedHistory, { role: "assistant", content: reply }]);
+      setMessages(prev => [...prev, { role: "prospect", text: reply }]);
+    } catch (e) {
+      setMessages(prev => [...prev, { role: "prospect", text: "(erreur réseau)" }]);
+    }
+    setLoading(false);
+  };
+
+  const avg100 = scores.length ? Math.round(scores.reduce((a, b) => a + b, 0) / scores.length * 10) : 0;
+
+  const colors = {
+    bg: "#0D0F1A", bg2: "#111827", card: "#161D2E",
+    blue: "#1A6FD4", blueL: "#5BA3FF", white: "#fff",
+    grey: "#C8D5E8", muted: "#8892A4", border: "rgba(90,163,255,0.15)"
+  };
+
+  const s = {
+    root: { background: colors.bg, minHeight: "100vh", fontFamily: "'Poppins', sans-serif", color: colors.white, display: "flex", flexDirection: "column" },
+    header: { padding: "16px 24px", background: colors.bg2, borderBottom: `1px solid ${colors.border}`, display: "flex", alignItems: "center", justifyContent: "space-between" },
+    logo: { fontFamily: "Anton, sans-serif", fontSize: 20, color: colors.blueL, letterSpacing: 1 },
+    badge: { fontSize: 11, background: "rgba(26,111,212,0.2)", border: `1px solid ${colors.border}`, color: colors.blueL, padding: "4px 12px", borderRadius: 100 },
+  };
+
+  if (screen === "config") return (
+    <div style={s.root}>
+      <div style={s.header}><span style={s.logo}>L'ARCHIPEL</span><span style={s.badge}>⚡ Closing Simulator</span></div>
+      <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", padding: 24 }}>
+        <div style={{ background: colors.card, border: `1px solid ${colors.border}`, borderRadius: 20, padding: 36, maxWidth: 480, width: "100%" }}>
+          <div style={{ fontFamily: "Anton, sans-serif", fontSize: 30, marginBottom: 6 }}>Entraîne-toi au closing</div>
+          <div style={{ fontSize: 13, color: colors.muted, marginBottom: 28, lineHeight: 1.6 }}>L'IA joue un prospect. Tu closes. Feedback instantané après chaque message.</div>
+          <div style={{ fontSize: 11, fontWeight: 700, color: colors.blueL, textTransform: "uppercase", letterSpacing: 1, marginBottom: 10 }}>Choisis ton prospect</div>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 20 }}>
+            {Object.entries(PERSONAS).map(([key, p]) => (
+              <button key={key} onClick={() => setPersona(key)} style={{
+                background: persona === key ? "rgba(26,111,212,0.15)" : colors.bg2,
+                border: `1px solid ${persona === key ? colors.blue : colors.border}`,
+                borderRadius: 12, padding: "12px 14px", cursor: "pointer",
+                color: persona === key ? colors.white : colors.grey, textAlign: "left",
+                fontFamily: "'Poppins', sans-serif"
+              }}>
+                <div style={{ fontSize: 14, fontWeight: 600 }}>{p.emoji} {p.name}</div>
+                <div style={{ fontSize: 11, color: colors.muted, marginTop: 2 }}>{p.desc}</div>
+              </button>
+            ))}
+          </div>
+          <div style={{ fontSize: 11, fontWeight: 700, color: colors.blueL, textTransform: "uppercase", letterSpacing: 1, marginBottom: 10 }}>Difficulté</div>
+          <div style={{ display: "flex", gap: 8, marginBottom: 28 }}>
+            {[["easy", "Facile"], ["medium", "Moyen"], ["hard", "Difficile"]].map(([val, label]) => (
+              <button key={val} onClick={() => setDiff(val)} style={{
+                flex: 1, background: diff === val ? "rgba(26,111,212,0.15)" : colors.bg2,
+                border: `1px solid ${diff === val ? colors.blue : colors.border}`,
+                borderRadius: 10, padding: "10px 8px", cursor: "pointer",
+                color: diff === val ? colors.white : colors.grey, fontSize: 13,
+                fontFamily: "'Poppins', sans-serif", fontWeight: diff === val ? 600 : 400
+              }}>{label}</button>
+            ))}
+          </div>
+          <button onClick={startSim} style={{ width: "100%", background: colors.blue, border: "none", borderRadius: 12, padding: 15, color: colors.white, fontFamily: "'Outfit', sans-serif", fontWeight: 700, fontSize: 15, cursor: "pointer" }}>Lancer la simulation →</button>
+        </div>
+      </div>
+    </div>
+  );
+
+  if (screen === "result") {
+    const fs = finalResult?.score || avg100;
+    const grade = fs >= 80 ? "🔥 Excellent closer !" : fs >= 60 ? "💪 Bon travail" : fs >= 40 ? "📈 À améliorer" : "🔄 Continue à pratiquer";
+    return (
+      <div style={s.root}>
+        <div style={s.header}><span style={s.logo}>L'ARCHIPEL</span><span style={s.badge}>⚡ Résultat</span></div>
+        <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", padding: 24 }}>
+          <div style={{ background: colors.card, border: `1px solid ${colors.border}`, borderRadius: 20, padding: 36, maxWidth: 440, width: "100%", textAlign: "center" }}>
+            <div style={{ fontFamily: "Anton, sans-serif", fontSize: 80, color: colors.blueL, lineHeight: 1 }}>{fs}</div>
+            <div style={{ fontSize: 13, color: colors.muted, marginBottom: 12 }}>/ 100 points</div>
+            <div style={{ fontFamily: "'Outfit', sans-serif", fontWeight: 700, fontSize: 22, marginBottom: 20 }}>{grade}</div>
+            <div style={{ display: "flex", gap: 6, justifyContent: "center", flexWrap: "wrap", marginBottom: 28 }}>
+              {scores.map((sc, i) => (
+                <div key={i} style={{ background: "rgba(26,111,212,0.2)", border: `1px solid ${colors.border}`, borderRadius: 8, padding: "4px 10px", fontSize: 12, color: colors.blueL }}>#{i + 1}: {sc * 10}/100</div>
+              ))}
+            </div>
+            <button onClick={() => setScreen("config")} style={{ width: "100%", background: colors.blue, border: "none", borderRadius: 12, padding: 14, color: colors.white, fontFamily: "'Outfit', sans-serif", fontWeight: 700, fontSize: 15, cursor: "pointer" }}>Recommencer →</button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const p = PERSONAS[persona];
+  return (
+    <div style={s.root}>
+      <div style={s.header}>
+        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+          <div style={{ width: 36, height: 36, borderRadius: "50%", background: `linear-gradient(135deg, ${colors.blue}, ${colors.blueL})`, display: "flex", alignItems: "center", justifyContent: "center", fontFamily: "Anton, sans-serif", fontSize: 14 }}>{p.name[0]}</div>
+          <div>
+            <div style={{ fontWeight: 600, fontSize: 14 }}>{p.name} {p.emoji}</div>
+            <div style={{ fontSize: 11, color: colors.muted }}>Prospect Instagram</div>
+          </div>
+        </div>
+        <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
+          <div style={{ fontSize: 12, color: colors.blueL, background: "rgba(26,111,212,0.15)", border: `1px solid ${colors.border}`, borderRadius: 100, padding: "4px 12px" }}>{turnCount}/{MAX_TURNS} tours · {avg100}/100</div>
+          <button onClick={() => setScreen("config")} style={{ background: "none", border: `1px solid ${colors.border}`, borderRadius: 8, padding: "6px 12px", color: colors.muted, cursor: "pointer", fontSize: 12, fontFamily: "'Poppins', sans-serif" }}>Quitter</button>
+        </div>
+      </div>
+      <div style={{ flex: 1, overflowY: "auto", padding: "20px 20px 8px", display: "flex", flexDirection: "column", gap: 12 }}>
+        {messages.map((msg, i) => {
+          if (msg.role === "feedback") return (
+            <div key={i} style={{ alignSelf: "flex-end", maxWidth: "70%", background: "rgba(91,163,255,0.08)", border: "1px solid rgba(91,163,255,0.2)", borderRadius: 10, padding: "10px 14px", fontSize: 12, color: colors.blueL }}>
+              <div style={{ fontSize: 10, fontWeight: 700, textTransform: "uppercase", letterSpacing: 1, marginBottom: 4, opacity: 0.7 }}>Coach IA · {msg.score}/10</div>
+              ✅ {msg.force}<br />💡 {msg.ameliore}
+            </div>
+          );
+          if (msg.role === "prospect") return (
+            <div key={i} style={{ alignSelf: "flex-start", maxWidth: "70%" }}>
+              <div style={{ fontSize: 10, color: colors.muted, marginBottom: 3, textTransform: "uppercase", letterSpacing: 0.5 }}>{p.name}</div>
+              <div style={{ background: colors.card, border: `1px solid ${colors.border}`, borderRadius: "16px 16px 16px 4px", padding: "12px 16px", fontSize: 14, color: colors.grey, lineHeight: 1.55 }}>{msg.text}</div>
+            </div>
+          );
+          return (
+            <div key={i} style={{ alignSelf: "flex-end", maxWidth: "70%" }}>
+              <div style={{ fontSize: 10, color: colors.muted, marginBottom: 3, textTransform: "uppercase", letterSpacing: 0.5, textAlign: "right" }}>TOI</div>
+              <div style={{ background: `linear-gradient(135deg, ${colors.blue}, rgba(26,111,212,0.8))`, borderRadius: "16px 16px 4px 16px", padding: "12px 16px", fontSize: 14, lineHeight: 1.55 }}>{msg.text}</div>
+            </div>
+          );
+        })}
+        {loading && <div style={{ alignSelf: "flex-start", background: colors.card, border: `1px solid ${colors.border}`, borderRadius: "16px 16px 16px 4px", padding: "14px 18px", display: "flex", gap: 5 }}>{[0,0.2,0.4].map((d,i)=><div key={i} style={{width:6,height:6,background:colors.muted,borderRadius:"50%",animation:`bounce 1.2s ${d}s infinite`}}/>)}</div>}
+        <div ref={messagesEndRef} />
+      </div>
+      <div style={{ padding: "12px 16px", background: colors.bg2, borderTop: `1px solid ${colors.border}`, display: "flex", gap: 10, alignItems: "flex-end" }}>
+        <textarea value={input} onChange={e => setInput(e.target.value)} onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendMsg(); } }} placeholder="Ton message de closing..." rows={2} style={{ flex: 1, background: colors.card, border: `1px solid ${colors.border}`, borderRadius: 12, padding: "10px 14px", color: colors.white, fontFamily: "'Poppins', sans-serif", fontSize: 13, outline: "none", resize: "none", lineHeight: 1.5 }} />
+        <button onClick={sendMsg} disabled={loading || !input.trim()} style={{ background: colors.blue, border: "none", borderRadius: 12, width: 44, height: 44, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", fontSize: 16, opacity: loading || !input.trim() ? 0.5 : 1 }}>➤</button>
+      </div>
+      <style>{`@keyframes bounce{0%,60%,100%{transform:translateY(0)}30%{transform:translateY(-5px)}}`}</style>
+    </div>
+  );
+}
